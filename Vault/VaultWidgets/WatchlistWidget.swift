@@ -2,8 +2,9 @@
 //  WatchlistWidget.swift
 //  VaultWidgets
 //
-//  Shows a compact list of tickers (holdings + watchlist) with price and
-//  1-month % change in Medium (3 rows) and Large (6 rows) sizes.
+//  A compact list of tickers with price and % change over a switchable range.
+//  Configurable: long-press → Edit Widget to pick which watchlist to show
+//  (or leave empty for everything). Medium (3 rows) and Large (6 rows).
 //  Tapping opens the Watchlist tab.
 //
 
@@ -14,57 +15,90 @@ struct WatchlistWidget: Widget {
     let kind = "WatchlistWidget"
 
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: kind, provider: SnapshotProvider()) { entry in
+        AppIntentConfiguration(kind: kind, intent: WatchlistSelectionIntent.self, provider: WatchlistProvider()) { entry in
             WatchlistWidgetView(entry: entry)
                 .widgetURL(URL(string: "vault://watchlist"))
                 .containerBackground(for: .widget) { WidgetBackground() }
         }
         .configurationDisplayName("Watchlist")
-        .description("Your holdings and watched tickers at a glance.")
+        .description("A chosen watchlist at a glance, with a range you can switch.")
         .supportedFamilies([.systemMedium, .systemLarge])
+    }
+}
+
+// MARK: - Provider
+
+struct WatchlistEntry: TimelineEntry {
+    let date: Date
+    let snapshot: WidgetSnapshot
+    let listName: String?      // chosen watchlist, nil = all tickers
+}
+
+struct WatchlistProvider: AppIntentTimelineProvider {
+    typealias Entry = WatchlistEntry
+    typealias Intent = WatchlistSelectionIntent
+
+    func placeholder(in context: Context) -> WatchlistEntry {
+        WatchlistEntry(date: .now, snapshot: .placeholder, listName: nil)
+    }
+
+    func snapshot(for intent: WatchlistSelectionIntent, in context: Context) async -> WatchlistEntry {
+        WatchlistEntry(date: .now, snapshot: SnapshotStore.read() ?? .placeholder, listName: intent.watchlist?.id)
+    }
+
+    func timeline(for intent: WatchlistSelectionIntent, in context: Context) async -> Timeline<WatchlistEntry> {
+        let entry = WatchlistEntry(date: .now, snapshot: SnapshotStore.read() ?? .placeholder, listName: intent.watchlist?.id)
+        let next = Calendar.current.date(byAdding: .minute, value: 15, to: .now)!
+        return Timeline(entries: [entry], policy: .after(next))
     }
 }
 
 // MARK: - View
 
 private struct WatchlistWidgetView: View {
-    let entry: SnapshotEntry
+    let entry: WatchlistEntry
     @Environment(\.widgetFamily) private var family
 
-    private var maxRows: Int { family == .systemMedium ? 3 : 6 }
+    private var range: WidgetRange { WidgetRangeStore.selected(.watchlist) }
+    private var title: String { entry.listName ?? "Watchlist" }
+
+    /// One header + switcher take vertical space, so fewer data rows than before.
+    private var maxRows: Int { family == .systemMedium ? 3 : 5 }
+
     private var tickers: [WidgetSnapshot.TickerCard] {
-        Array(entry.snapshot.tickers.prefix(maxRows))
+        let all = entry.snapshot.tickers
+        let filtered: [WidgetSnapshot.TickerCard]
+        if let listName = entry.listName {
+            filtered = all.filter { $0.kind == .watch && $0.listName == listName }
+        } else {
+            filtered = all
+        }
+        return Array(filtered.prefix(maxRows))
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Header
-            HStack(spacing: 8) {
-                WidgetHeaderMark(systemImage: "star.fill", tint: Theme.warn)
-                Text("Watchlist").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ink)
-                Spacer()
-                Text(entry.snapshot.currencyCode)
-                    .font(.system(size: 10, design: .monospaced)).foregroundStyle(Theme.inkDim)
-            }
-            .padding(.bottom, 8)
+        VStack(alignment: .leading, spacing: 8) {
+            WidgetHeader(title: title, trailing: entry.snapshot.currencyCode)
 
             if tickers.isEmpty {
                 Spacer()
-                Text("Add holdings or watchlist items in Vault")
+                Text("No tickers in this list yet")
                     .font(.system(size: 12)).foregroundStyle(Theme.inkDim)
-                    .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
                 Spacer()
             } else {
                 VStack(spacing: 0) {
                     ForEach(tickers, id: \.symbol) { card in
-                        TickerRow(card: card)
+                        TickerRow(card: card, range: range)
                         if card.symbol != tickers.last?.symbol {
                             Divider().overlay(Theme.line.opacity(0.08))
                         }
                     }
                 }
+                Spacer(minLength: 0)
             }
+
+            RangeSwitcher(selected: range, scope: .watchlist)
         }
         .padding(14)
     }
@@ -72,17 +106,18 @@ private struct WatchlistWidgetView: View {
 
 private struct TickerRow: View {
     let card: WidgetSnapshot.TickerCard
+    let range: WidgetRange
 
-    private var tint: Color { card.up ? Theme.gain : Theme.loss }
+    private var m: WidgetSnapshot.TickerRangeMetrics { card.metrics(for: range) }
+    private var tint: Color { m.up ? Theme.gain : Theme.loss }
     private var spark: [Double] {
-        card.spark.isEmpty
-            ? Spark.series(seed: Double(abs(card.symbol.hashValue % 997)), count: 18, trendingUp: card.up)
-            : card.spark
+        m.spark.isEmpty
+            ? Spark.series(seed: Double(abs(card.symbol.hashValue % 997)), count: 18, trendingUp: m.up)
+            : m.spark
     }
 
     var body: some View {
         HStack(spacing: 8) {
-            // Symbol + kind badge
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     Text(card.symbol)
@@ -100,17 +135,15 @@ private struct TickerRow: View {
             }
             .frame(width: 70, alignment: .leading)
 
-            // Sparkline
             SparklineView(points: spark, color: tint)
                 .frame(maxWidth: .infinity, maxHeight: 24)
 
-            // Price + change
             VStack(alignment: .trailing, spacing: 3) {
                 Text(card.priceText)
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
                     .foregroundStyle(Theme.ink)
                     .lineLimit(1).minimumScaleFactor(0.8)
-                WidgetChangePill(text: card.changeText, up: card.up)
+                WidgetChangePill(text: m.changeText, up: m.up)
             }
             .frame(width: 84, alignment: .trailing)
         }
@@ -123,11 +156,11 @@ private struct TickerRow: View {
 #Preview("Medium", as: .systemMedium) {
     WatchlistWidget()
 } timeline: {
-    SnapshotEntry(date: .now, snapshot: .placeholder, isPlaceholder: false)
+    WatchlistEntry(date: .now, snapshot: .placeholder, listName: nil)
 }
 
 #Preview("Large", as: .systemLarge) {
     WatchlistWidget()
 } timeline: {
-    SnapshotEntry(date: .now, snapshot: .placeholder, isPlaceholder: false)
+    WatchlistEntry(date: .now, snapshot: .placeholder, listName: nil)
 }

@@ -102,16 +102,22 @@ final class PortfolioViewModel {
     /// Build a portfolio value time-series for a range by summing each holding's
     /// (shares × historical price) across aligned dates (forward-filled). Values
     /// are in the USD base; the chart scales/labels handle display currency.
+    ///
+    /// Crucially, performance respects *what you actually owned*: a holding is
+    /// only valued at market from its purchase date onward, and the series is
+    /// clamped so it never starts before your first purchase. When the range
+    /// reaches back to (or before) that purchase, the opening value is anchored
+    /// to your cost basis, so the range return equals your true P/L since you
+    /// bought — not the stock's move over a period you didn't hold.
     func performanceSeries(for holdings: [Holding], range: ChartRange) async -> [PricePoint] {
-        let lots = holdings.map { (symbol: $0.ticker, shares: $0.shares) }
-        guard !lots.isEmpty else { return [] }
+        guard !holdings.isEmpty else { return [] }
 
         // Fetch every holding's history concurrently (cached by the service).
         let histories = await withTaskGroup(of: (String, [PricePoint]).self) { group in
-            for lot in lots {
+            for holding in holdings {
                 group.addTask {
-                    let h = (try? await PriceHistoryService.shared.history(for: lot.symbol, range: range)) ?? []
-                    return (lot.symbol, h)
+                    let h = (try? await PriceHistoryService.shared.history(for: holding.ticker, range: range)) ?? []
+                    return (holding.ticker, h)
                 }
             }
             var map: [String: [PricePoint]] = [:]
@@ -119,24 +125,47 @@ final class PortfolioViewModel {
             return map
         }
 
-        let usable = lots.filter { (histories[$0.symbol]?.count ?? 0) > 1 }
+        let usable = holdings.filter { (histories[$0.ticker]?.count ?? 0) > 1 }
         guard !usable.isEmpty else { return [] }
 
-        // Union of all dates, ascending.
+        // Union of all history dates, ascending.
         var dateSet = Set<Date>()
-        for lot in usable { histories[lot.symbol]?.forEach { dateSet.insert($0.date) } }
-        let dates = dateSet.sorted()
+        for holding in usable { histories[holding.ticker]?.forEach { dateSet.insert($0.date) } }
+        let allDates = dateSet.sorted()
+        guard let firstHistoryDate = allDates.first else { return [] }
+
+        // Clamp to when you actually started holding — never value current shares
+        // at prices from before you owned them (the cause of inflated long ranges).
+        let earliestPurchase = usable.map(\.purchaseDate).min() ?? firstHistoryDate
+        let effectiveStart = max(firstHistoryDate, earliestPurchase)
+        let reachesPurchase = earliestPurchase >= firstHistoryDate
+        let dates = allDates.filter { $0 >= effectiveStart }
+        guard !dates.isEmpty else { return [] }
 
         var series: [PricePoint] = []
         for date in dates {
             var total = 0.0
             var complete = true
-            for lot in usable {
-                guard let arr = histories[lot.symbol],
-                      let price = Self.priceAtOrBefore(arr, date) else { complete = false; break }
-                total += lot.shares * price
+            for holding in usable {
+                if date >= holding.purchaseDate {
+                    guard let arr = histories[holding.ticker],
+                          let price = Self.priceAtOrBefore(arr, date) else { complete = false; break }
+                    total += holding.shares * price
+                } else {
+                    // Not yet held — baseline at cost so a later purchase doesn't
+                    // render as a sudden jump in value.
+                    total += holding.costBasis
+                }
             }
             if complete { series.append(PricePoint(date: date, close: total)) }
+        }
+
+        // Anchor the opening value to what you actually paid when the range spans
+        // your purchase, so the return is measured from your cost basis (price +
+        // date), matching the cost-based P/L shown on the rows.
+        if reachesPurchase, let first = series.first {
+            let invested = usable.reduce(0.0) { $0 + $1.costBasis }
+            series[0] = PricePoint(date: first.date, close: invested)
         }
         return series
     }

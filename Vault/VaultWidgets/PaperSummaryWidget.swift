@@ -2,8 +2,9 @@
 //  PaperSummaryWidget.swift
 //  VaultWidgets
 //
-//  Displays paper trading account equity, open P&L and an equity-curve
-//  sparkline in Small / Medium / Large sizes. Tapping opens the Paper Trading tab.
+//  Paper trading account equity, open P&L and a cosmetic equity-curve sparkline
+//  in Small / Medium / Large. Paper has no stored historical series, so there's
+//  no range switcher here. Tapping opens the Paper Trading tab.
 //
 
 import WidgetKit
@@ -47,11 +48,7 @@ private struct PaperSummaryView: View {
 
     private var smallBody: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                WidgetHeaderMark(systemImage: "doc.text", tint: Theme.accent)
-                Spacer()
-                Text("Paper").font(.system(size: 10, weight: .medium)).foregroundStyle(Theme.inkDim)
-            }
+            WidgetHeader(title: "Paper", trailing: "\(card.positionCount)")
             Spacer()
             ValueChangeRow(
                 valueText: card.equityText,
@@ -67,11 +64,7 @@ private struct PaperSummaryView: View {
     private var mediumBody: some View {
         HStack(alignment: .bottom, spacing: 16) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    WidgetHeaderMark(systemImage: "doc.text", tint: Theme.accent)
-                    Text("Paper Trading").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ink)
-                    Spacer()
-                }
+                WidgetHeader(title: "Paper Trading")
                 ValueChangeRow(
                     valueText: card.equityText,
                     plText: card.plText,
@@ -91,14 +84,8 @@ private struct PaperSummaryView: View {
 
     private var largeBody: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                WidgetHeaderMark(systemImage: "doc.text", tint: Theme.accent)
-                Text("Paper Trading").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.ink)
-                Spacer()
-                Text("\(card.positionCount) positions")
-                    .font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.inkDim)
-            }
-            .padding(.bottom, 16)
+            WidgetHeader(title: "Paper Trading", trailing: "\(card.positionCount) positions", titleSize: 14)
+                .padding(.bottom, 16)
 
             ValueChangeRow(
                 valueText: card.equityText,
@@ -114,9 +101,9 @@ private struct PaperSummaryView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 100)
 
-            Text("Equity curve · cosmetic")
-                .font(.system(size: 10)).foregroundStyle(Theme.inkDim)
-                .padding(.top, 6)
+            Text(widgetFreshness(entry.snapshot.generatedAt))
+                .font(.system(size: 9)).foregroundStyle(Theme.inkDim)
+                .padding(.top, 8)
         }
         .padding(18)
     }
